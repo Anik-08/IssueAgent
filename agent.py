@@ -80,7 +80,7 @@ def filter_issues(issues, seen):
     result, urls = [], set()
     for i in issues:
         url = i.get("html_url", "")
-        if (url in seen or url in urls or i.get("state") != "open"
+        if (url in seen or url in urls or i.get("state", "open") != "open"
                 or i.get("assignee") or i.get("assignees")
                 or i.get("comments", 0) >= MAX_COMMENTS or "pull_request" in i):
             continue
@@ -121,6 +121,13 @@ def heuristic_score(issue):
         score += 1
         reasons.append("small scope")
     return min(10, score), hits, "; ".join(reasons)
+
+
+def ranking_model_available():
+    provider = os.getenv("LLM_PROVIDER", "groq").lower()
+    return (provider == "ollama"
+            or provider == "groq" and bool(os.getenv("GROQ_API_KEY"))
+            or provider == "gemini" and bool(os.getenv("GEMINI_API_KEY")))
 
 
 def _cap_distinct(picks, limit):
@@ -184,7 +191,7 @@ def rank(issues, limit=None):
     skill_issues = [i for i in issues if skill_hits(i)]
     if not skill_issues:
         return []
-    use_llm = RANK_WITH_LLM and bool(os.getenv("GROQ_API_KEY"))
+    use_llm = RANK_WITH_LLM and ranking_model_available()
     if use_llm:
         try:
             return _llm_rank(skill_issues, limit)
@@ -208,8 +215,9 @@ def rank(issues, limit=None):
 
 
 def context_text():
-    ranker = ("the model ranks them by ease of solving" if RANK_WITH_LLM
-              else "keywords rank them by ease")
+    ranker = ("the configured model ranks them by ease of solving when available "
+              "(otherwise keyword scoring is used)"
+              if RANK_WITH_LLM else "keywords rank them by ease")
     return ("How this works:\n"
             f"1) Scout - GitHub Search finds open, UNASSIGNED issues (any label, not just "
             f"'good first issue') in {', '.join(LANGUAGES)} created in the last {DAYS} days, "
@@ -263,15 +271,11 @@ def main():
     if not os.getenv("TELEGRAM_TOKEN"):
         send(f"Found {len(ranked)} ranked issues. Showing the top {len(picks)}.\n{CONTEXT}\n\n"
              + format_message(picks, total=len(ranked)))
-        SEEN.write_text(json.dumps(sorted(seen | {p["url"] for p in picks})), encoding="utf-8")
         return
     send_text(f"Found {len(ranked)} unclaimed skill-matched issues, ranked by ease. "
               f"Showing the top {len(picks)}.\n\n{CONTEXT}")
     for pick in picks:
-        if send(format_message([pick], total=len(ranked)), pick=pick):
-            seen.add(pick["url"])
-    if seen:
-        SEEN.write_text(json.dumps(sorted(seen)), encoding="utf-8")
+        send(format_message([pick], total=len(ranked)), pick=pick)
 
 
 if __name__ == "__main__":
