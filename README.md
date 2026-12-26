@@ -1,13 +1,15 @@
 # issue-agent
 
-Telegram-driven GitHub "good first issue" scout + investigator. Finds up to 5 recent issues from different repos, matches them to your skills with plain keyword scoring (no model calls), and lets you investigate any issue with an LLM that reads the repo and proposes a reviewed plan.
+Telegram-driven GitHub issue scout + investigator. Finds recent open, unassigned issues across configured languages, matches them to your skills, ranks likely ease of solving, and lets you investigate any issue with an LLM that reads the repo and proposes a reviewed plan.
 
 ## How it works
-1. **Scout** (`agent.py`) — GitHub Search across `python`, `javascript`, `typescript`: open, unassigned, `good first issue`, created in the last 14 days, ≤ 8 comments.
-2. **Match** (`agent.py`) — keyword score against `SKILL_TERMS`; dedupes to at most 5 different repos. Set `MATCH_WITH_LLM=1` to replace with LLM ranking.
-3. **You choose** — `/investigate`, `/check <url>`, or inline buttons.
-4. **Investigator + Critic** (`multi.py`) — Groq reads real files via GitHub API, produces `{files, plan}`, and a second pass checks that referenced files exist and contain no secrets.
-5. **Memory** — approved/skipped/delivered URLs go to `seen.json` so they never repeat.
+1. **Scout** (`agent.py`) — GitHub Search across the languages in `config.json` for open, unassigned issues created within the configured number of days, regardless of labels, and below the comment limit.
+2. **Match and rank** (`agent.py`) — keep issues mentioning configured skills, then rank by ease of solving with the model when enabled and available; otherwise use deterministic keyword scoring.
+3. **Daily picks** — `/run` shows the next page from today's ranked pool. Further `/run`s continue through that same pool; the next calendar day starts a fresh search and ranking. `multi.py` also sends only the configured top page.
+4. **Investigate** (`multi.py`) — Groq reads real files via GitHub API, proposes `{files, plan}`, and a second pass checks that referenced files exist and contain no secrets.
+5. **Memory** — approved/skipped issues and daily-run issues with a generated plan are saved to `seen.json` and excluded from future searches.
+
+Edit `config.json` to set `skills`, `languages`, `days`, `max_comments`, `per_language`, `page_size`, `max_repos_per_page`, and `rank_with_llm`.
 
 ## Setup
 ```powershell
@@ -24,13 +26,12 @@ cp .env.example .env
 | `TELEGRAM_TOKEN` | bot token from @BotFather |
 | `TELEGRAM_CHAT_ID` | your chat id — only this chat is accepted |
 | `GEMINI_API_KEY` | optional, if `LLM_PROVIDER=gemini` |
-| `MATCH_WITH_LLM` | `0` default (keywords), `1` for LLM ranking |
 
 ## Run locally
 ```powershell
 .\.venv\Scripts\python.exe telegram_bot.py
 ```
-Telegram commands: `/run`, `/investigate [url]`, `/check <url>`, `/status`, `/reset`, `/help`.
+Telegram commands: `/run`, `/investigate [url]`, `/check <url>`, `/skills`, `/status`, `/reset`, `/help`.
 
 Runtime files (gitignored): `bot_state.json` (polling offset + button keys), `traces.jsonl` (event log), `seen.json` (committed).
 

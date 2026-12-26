@@ -4,6 +4,7 @@ import json, os, re, time
 import requests
 from dotenv import load_dotenv
 
+import agent
 from agent import (BOT_STATE, CONTEXT, MAX_REPOS, PAGE_SIZE, SEEN, _cap_distinct,
                    fetch_issues, filter_issues, headers, rank)
 from telegram import issue_keyboard, load_state, remember_pick, save_state, send_text
@@ -220,7 +221,7 @@ def main():
         print(f"Could not fetch issues: {exc}")
         return
     if not issues:
-        print("No new good-first issues today.")
+        print("No new unclaimed issues today.")
         return
     try:
         picks = rank(issues)
@@ -231,10 +232,12 @@ def main():
     if not picks:
         print("No issues matched your skills today.")
         return
-    print(f"Found {len(issues)} new issues, {len(picks)} match your skills.\n{CONTEXT}\n")
-    send_text(f"Daily run: {len(issues)} new issues, {len(picks)} match your skills "
-              f"(up to {len(picks)} different repos).\n\n{CONTEXT}")
-    for n, pick in enumerate(picks, 1):
+    page = _cap_distinct(picks, MAX_REPOS)[:PAGE_SIZE]
+    print(f"Found {len(issues)} unclaimed issues; {len(picks)} match your skills. "
+          f"Showing the top {len(page)} of the ranked list.\n{CONTEXT}\n")
+    send_text(f"Daily run: {len(issues)} unclaimed issues, {len(picks)} match your skills. "
+              f"Showing the top {len(page)} of today's ranked list.\n\n{CONTEXT}")
+    for n, pick in enumerate(page, 1):
         plan = None
         if n <= 2:
             try:

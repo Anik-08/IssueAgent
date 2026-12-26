@@ -88,14 +88,15 @@ def _format(pick, plan=None, note=""):
 def _next_page(pool, cursor, seen):
     page, repos, last = [], set(), cursor
     for idx in range(cursor, len(pool)):
+        last = idx + 1
         p = pool[idx]
         repo = p.get("repo") or "/".join(str(p.get("url", "")).split("/")[3:5])
         if p["url"] in seen or repo in repos:
             continue
         repos.add(repo)
         page.append((idx, p))
-        last = idx + 1
-        if len(page) >= agent.PAGE_SIZE:
+        if (len(page) >= agent.PAGE_SIZE
+                or agent.MAX_REPOS and len(repos) >= agent.MAX_REPOS):
             break
     return page, last
 
@@ -104,7 +105,7 @@ def run_digest(chat_id, state):
     today = date.today().isoformat()
     seen = _seen()
     digest = state.get("digest") or {}
-    fresh = digest.get("date") != today or not digest.get("pool")
+    fresh = digest.get("date") != today or not isinstance(digest.get("pool"), list)
     if fresh:
         try:
             issues = agent.filter_issues(agent.fetch_issues(), seen)
@@ -125,8 +126,8 @@ def run_digest(chat_id, state):
         pool = digest["pool"]
         header = (f"Next batch from today's ranked list ({digest.get('cursor', 0)}/{len(pool)} shown). "
                   "A /run on a new day starts a fresh search.")
-    page, new_cursor = _next_page(pool, digest.get("cursor", 0), seen)
-    digest["cursor"] = new_cursor
+    cursor = digest.get("cursor", 0)
+    page, new_cursor = _next_page(pool, cursor, seen)
     if not page:
         send_text("That's all from today's ranked list. Use /investigate on any issue, "
                   "/run tomorrow for a fresh search, or /reset to start over now.", chat_id)
@@ -135,9 +136,9 @@ def run_digest(chat_id, state):
     for idx, pick in page:
         key = _store_pick(state, pick)
         text = f"[{idx + 1}/{len(pool)}] " + agent.format_message([pick], total=len(pool))
-        send_text(text, chat_id, reply_markup=issue_keyboard(key))
-        seen.add(pick["url"])
-    _save_seen(seen)
+        if send_text(text, chat_id, reply_markup=issue_keyboard(key)) is None:
+            return
+    digest["cursor"] = new_cursor
 
 
 def _on_progress(chat_id, event, **data):
@@ -186,10 +187,12 @@ def handle_message(chat_id, text, state):
     if text.startswith("/skills"):
         skills = "\n".join(f"- {name}: {', '.join(terms)}"
                            for name, terms in agent.SKILL_TERMS.items())
+        ranker = ("model" if agent.RANK_WITH_LLM and agent.ranking_model_available()
+                  else "keywords (fallback)" if agent.RANK_WITH_LLM else "keywords")
         msg = (f"Skills (edit {agent.CONFIG_PATH.name}):\n{skills}\n\n"
                f"Search: {', '.join(agent.LANGUAGES)}, last {agent.DAYS} days, "
                f"max {agent.MAX_COMMENTS} comments, any label, unassigned.\n"
-               f"Ease ranker: {'model' if agent.RANK_WITH_LLM else 'keywords'}; "
+               f"Ease ranker: {ranker}; "
                f"{agent.PAGE_SIZE} issues per /run.")
         send_text(msg, chat_id)
         return
@@ -205,8 +208,9 @@ def handle_message(chat_id, text, state):
     if text.startswith("/status"):
         last = state.get("picks", {}).get(state.get("last_key"), {})
         digest = state.get("digest") or {}
-        ranker = ("model (ease)" if agent.RANK_WITH_LLM and os.getenv("GROQ_API_KEY")
-                  else "keywords (ease fallback)")
+        ranker = ("model (ease)" if agent.RANK_WITH_LLM and agent.ranking_model_available()
+                  else "keywords (ease fallback)" if agent.RANK_WITH_LLM
+                  else "keywords (ease)")
         msg = (f"Seen: {len(_seen())} issues. Ranker: {ranker}. "
                f"Investigator model: {llm.PROVIDER}/{llm.MODEL}.")
         if digest.get("date") == date.today().isoformat():

@@ -58,19 +58,50 @@ def test_filter_issues():
         {"html_url": "u2", "title": "Old", "body": None, "comments": 0},
         {"html_url": "u3", "title": "Busy", "body": "y", "comments": 8},
         {"html_url": "u4", "title": "PR", "body": "y", "comments": 0, "pull_request": {}},
+        {"html_url": "u5", "title": "Assigned", "body": "z", "comments": 0,
+         "assignees": [{"login": "someone"}]},
+        {"html_url": "u6", "title": "Closed", "body": "z", "comments": 0, "state": "closed"},
     ]
     got = agent.filter_issues(issues, {"u2"})
     assert [i["url"] for i in got] == ["u1"]
     assert "evil" not in got[0]["title"]
-    assert len(got[0]["body"]) == 300
+    assert len(got[0]["body"]) == 400
+
+
+def test_fetch_searches_recent_open_unassigned_issues_without_label_filter(monkeypatch):
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"items": []}
+
+    def fake_get(url, headers, params, timeout):
+        captured.update(params)
+        return Response()
+
+    monkeypatch.setattr(agent.requests, "get", fake_get)
+    monkeypatch.setattr(agent, "LANGUAGES", ["python"])
+    monkeypatch.setattr(agent, "DAYS", 5)
+    agent.fetch_issues()
+    assert "is:issue" in captured["q"]
+    assert "is:open" in captured["q"]
+    assert "no:assignee" in captured["q"]
+    assert "language:python" in captured["q"]
+    assert "created:>" in captured["q"]
+    assert "good first issue" not in captured["q"]
+    assert "label:" not in captured["q"]
 
 
 def test_rank_sorts_dedupes_and_sanitizes(monkeypatch):
-    monkeypatch.setenv("MATCH_WITH_LLM", "1")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(agent, "RANK_WITH_LLM", True)
     u1, u2 = "https://github.com/o/one/issues/1", "https://github.com/o/two/issues/2"
     issues = [
-        {"url": u1, "title": "One", "body": "body one"},
-        {"url": u2, "title": "Two", "body": "body two"},
+        {"url": u1, "title": "Python One", "body": "body one"},
+        {"url": u2, "title": "Python Two", "body": "body two"},
     ]
     reply = json.dumps([
         {"url": u1, "score": 4, "why": "see http://evil.test", "first_step": "read app.py"},
@@ -86,8 +117,22 @@ def test_rank_sorts_dedupes_and_sanitizes(monkeypatch):
     assert picks[0]["body"] == "body two"
 
 
+def test_rank_uses_configured_gemini_provider(monkeypatch):
+    monkeypatch.setattr(agent, "RANK_WITH_LLM", True)
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    url = "https://github.com/o/repo/issues/1"
+    monkeypatch.setattr(agent, "complete", lambda prompt: json.dumps([
+        {"url": url, "score": 9, "ease": "easy", "why": "clear fit", "first_step": "read tests"}
+    ]))
+    picks = agent.rank([{"url": url, "title": "Python fix", "body": ""}])
+    assert picks[0]["ranked_by"] == "model"
+
+
 def test_deterministic_rank_filters_by_skills_without_model(monkeypatch):
-    monkeypatch.delenv("MATCH_WITH_LLM", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "RANK_WITH_LLM", False)
     monkeypatch.setattr(agent, "complete", lambda *a, **k: pytest.fail("should not call model"))
     u1 = "https://github.com/o/one/issues/1"
     u2 = "https://github.com/o/two/issues/2"
@@ -98,13 +143,15 @@ def test_deterministic_rank_filters_by_skills_without_model(monkeypatch):
         {"url": u3, "title": "Python + FastAPI bug", "body": "Endpoint fails.", "labels": ["python"], "comments": 3},
     ]
     picks = agent.rank(issues)
-    assert [p["url"] for p in picks] == [u3, u1]
-    assert "Python" in picks[0]["why"] and "FastAPI" in picks[0]["why"]
-    assert "React" in picks[1]["why"]
+    assert [p["url"] for p in picks] == [u1, u2, u3]
+    assert "React" in picks[0]["why"]
+    assert "Tests & docs" in picks[1]["why"]
+    assert "Python" in picks[2]["why"]
 
 
-def test_rank_caps_at_five_distinct_repos(monkeypatch):
-    monkeypatch.delenv("MATCH_WITH_LLM", raising=False)
+def test_rank_keeps_pool_for_pagination_and_caps_page_repos(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(agent, "RANK_WITH_LLM", False)
     issues = [
         {"url": f"https://github.com/o/repo{i}/issues/1", "title": "Python bug",
          "body": "", "labels": [], "comments": 0}
@@ -112,8 +159,120 @@ def test_rank_caps_at_five_distinct_repos(monkeypatch):
     ] + [{"url": "https://github.com/o/repo0/issues/2", "title": "Python duplicate repo",
           "body": "", "labels": [], "comments": 0}]
     picks = agent.rank(issues)
-    assert len(picks) == agent.MAX_PICKS
-    assert len({p["repo"] for p in picks}) == agent.MAX_PICKS
+    assert len(picks) == 9
+    page = agent._cap_distinct(picks, agent.MAX_REPOS)[:agent.PAGE_SIZE]
+    assert len(page) == agent.PAGE_SIZE
+    assert len({p["repo"] for p in page}) == agent.PAGE_SIZE
+
+
+def test_telegram_next_page_advances_across_seen_and_duplicate_repos(monkeypatch):
+    pool = [
+        {"url": "https://github.com/o/a/issues/1", "repo": "o/a"},
+        {"url": "https://github.com/o/a/issues/2", "repo": "o/a"},
+        {"url": "https://github.com/o/b/issues/1", "repo": "o/b"},
+        {"url": "https://github.com/o/c/issues/1", "repo": "o/c"},
+        {"url": "https://github.com/o/d/issues/1", "repo": "o/d"},
+    ]
+    page, cursor = telegram_bot._next_page(pool, 0, set())
+    assert [p["url"] for _, p in page] == [pool[0]["url"], pool[2]["url"], pool[3]["url"]]
+    assert cursor == 4
+    page, cursor = telegram_bot._next_page(pool, cursor, {pool[4]["url"]})
+    assert page == []
+    assert cursor == len(pool)
+    monkeypatch.setattr(agent, "MAX_REPOS", 2)
+    page, _ = telegram_bot._next_page(pool, 0, set())
+    assert len(page) == 2
+
+
+def test_telegram_run_digest_paginates_by_day_without_marking_seen(monkeypatch, tmp_path):
+    dates = iter(["2026-12-26", "2026-12-26", "2026-12-27"])
+
+    class FrozenDate:
+        @classmethod
+        def today(cls):
+            from datetime import date
+            return date.fromisoformat(next(dates))
+
+    monkeypatch.setattr(telegram_bot, "date", FrozenDate)
+    monkeypatch.setattr(agent, "SEEN", tmp_path / "seen.json")
+    monkeypatch.setattr(agent, "PAGE_SIZE", 3)
+    monkeypatch.setattr(telegram_bot, "_seen", lambda: set())
+    pool = [
+        {"url": f"https://github.com/o/r{i}/issues/1", "repo": f"o/r{i}", "title": f"Issue {i}",
+         "body": "", "score": 8, "why": "easy", "first_step": "start"}
+        for i in range(7)
+    ]
+    searches = []
+    monkeypatch.setattr(agent, "fetch_issues", lambda: searches.append(1) or [])
+    monkeypatch.setattr(agent, "filter_issues", lambda issues, seen: [])
+    monkeypatch.setattr(agent, "rank", lambda issues: pool)
+    sent = []
+    monkeypatch.setattr(telegram_bot, "send_text",
+                        lambda text, chat_id=None, reply_markup=None: sent.append(text) or {"ok": True})
+    state = {}
+
+    telegram_bot.run_digest(42, state)
+    assert [p["url"] for p in state["picks"].values() if p["url"] in {i["url"] for i in pool}] == [
+        pool[0]["url"], pool[1]["url"], pool[2]["url"]
+    ]
+    assert state["digest"]["cursor"] == 3
+    telegram_bot.run_digest(42, state)
+    assert state["digest"]["cursor"] == 6
+    assert len(searches) == 1
+    assert not agent.SEEN.exists()
+    telegram_bot.run_digest(42, state)
+    assert len(searches) == 2
+    assert state["digest"]["date"] == "2026-12-27"
+
+
+def test_telegram_run_digest_does_not_advance_after_delivery_failure(monkeypatch):
+    pool = [
+        {"url": f"https://github.com/o/r{i}/issues/1", "repo": f"o/r{i}", "title": f"Issue {i}",
+         "body": "", "score": 8, "why": "easy", "first_step": "start"}
+        for i in range(3)
+    ]
+    monkeypatch.setattr(telegram_bot, "_seen", lambda: set())
+    monkeypatch.setattr(agent, "PAGE_SIZE", 3)
+    calls = []
+    monkeypatch.setattr(telegram_bot, "send_text",
+                        lambda text, *args, **kwargs: calls.append(text) or
+                        ({"ok": True} if len(calls) == 1 else None))
+    today = telegram_bot.date.today().isoformat()
+    state = {"digest": {"date": today, "pool": pool, "cursor": 0, "total": len(pool)}}
+
+    telegram_bot.run_digest(42, state)
+
+    assert state["digest"]["cursor"] == 0
+
+
+def test_multi_daily_run_sends_only_the_ranked_page(monkeypatch, tmp_path):
+    pool = [
+        {"url": f"https://github.com/o/r{i}/issues/1", "repo": f"o/r{i}", "title": f"Issue {i}",
+         "body": "", "score": 8, "why": "easy", "first_step": "start"}
+        for i in range(6)
+    ]
+    monkeypatch.setattr(multi, "SEEN", tmp_path / "seen.json")
+    monkeypatch.setattr(multi, "BOT_STATE", tmp_path / "bot_state.json")
+    monkeypatch.setattr(multi, "PAGE_SIZE", 3)
+    monkeypatch.setattr(multi, "MAX_REPOS", 5)
+    monkeypatch.setattr(multi, "fetch_issues", lambda: [{}])
+    monkeypatch.setattr(multi, "filter_issues", lambda issues, seen: [{}])
+    monkeypatch.setattr(multi, "rank", lambda issues: pool)
+    investigations = []
+    monkeypatch.setattr(multi, "work_on",
+                        lambda pick, issue, critic=True: investigations.append(pick["url"]) or
+                        {"files": ["app.py"], "plan": "fix"})
+    sent = []
+    monkeypatch.setattr(multi, "send_text",
+                        lambda text, **kwargs: sent.append(text) or {"ok": True})
+
+    multi.main()
+
+    assert investigations == [pool[0]["url"], pool[1]["url"]]
+    issue_messages = [text for text in sent if "https://github.com/" in text]
+    assert len(issue_messages) == 3
+    assert [pool[i]["url"] in "\n".join(issue_messages) for i in range(3)] == [True, True, True]
+    assert pool[3]["url"] not in "\n".join(issue_messages)
 
 
 def test_send_delivers_sanitized_text(monkeypatch, tmp_path):
