@@ -1,0 +1,20 @@
+[
+  {
+    "repo": "pytest-dev/pytest",
+    "issue": 6985,
+    "base": "f0a0436dd0b2c2fa2a3adea0f4a7cb388ec54af9",
+    "files": ["src/_pytest/python_api.py", "testing/python/approx.py"]
+  },
+  {
+    "repo": "pytest-dev/pytest",
+    "issue": 13218,
+    "base": "636d956cdc117603b2e5f8c9cd558a207fdffc8c",
+    "files": ["src/_pytest/python_api.py"]
+  },
+  {
+    "repo": "pytest-dev/pytest",
+    "issue": 12552,
+    "base": "b2908fd56f998c17f70d74333f81474812aa2b93",
+    "files": ["testing/python/fixtures.py"]
+  }
+]

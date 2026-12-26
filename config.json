@@ -1,0 +1,21 @@
+{
+  "skills": {
+    "Python": ["python", "pytest", "fastapi", "django", "flask", "asyncio", "pandas"],
+    "JavaScript": ["javascript", "node", "npm", "jest", "express"],
+    "TypeScript": ["typescript", "tsx", "next.js", "nextjs"],
+    "React": ["react", "reactjs", "hooks"],
+    "RAG": ["rag", "retrieval", "embedding", "vector"],
+    "LangChain": ["langchain", "llm", "agent"],
+    "PostgreSQL": ["postgresql", "postgres", "sql", "database"],
+    "Docker": ["docker", "container", "compose"],
+    "CLI": ["cli", "argparse", "command line", "terminal"],
+    "Tests & docs": ["test", "coverage", "docs", "readme", "documentation", "typo"]
+  },
+  "languages": ["python", "javascript", "typescript"],
+  "days": 14,
+  "max_comments": 8,
+  "per_language": 10,
+  "page_size": 3,
+  "max_repos_per_page": 5,
+  "rank_with_llm": true
+}
